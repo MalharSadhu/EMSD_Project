@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Waste Classifier</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            background: #f5f5f5;
+        }
+        h1 { color: #333; margin-bottom: 10px; }
+        button {
+            padding: 12px 28px;
+            font-size: 16px;
+            background: #2e7d32;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            margin-bottom: 20px;
+        }
+        button:hover { background: #1b5e20; }
+        #webcam-container canvas {
+            border-radius: 12px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+        }
+        #label-container {
+            margin-top: 16px;
+            font-size: 22px;
+            font-weight: bold;
+            color: #333;
+        }
+        #guide {
+            margin-top: 10px;
+            font-size: 16px;
+            color: #555;
+            text-align: center;
+        }
+        /* DEBUG BOX */
+        #debug-box {
+            margin-top: 20px;
+            background: #fff;
+            border: 1px solid #ccc;
+            border-radius: 8px;
+            padding: 12px 20px;
+            width: 320px;
+            font-size: 13px;
+            color: #333;
+        }
+        #debug-box h3 { margin: 0 0 8px 0; font-size: 14px; color: #555; }
+        .prob-row { display: flex; justify-content: space-between; margin: 3px 0; }
+        .prob-bar-bg { background: #eee; border-radius: 4px; height: 8px; margin-top: 3px; }
+        .prob-bar { background: #2e7d32; border-radius: 4px; height: 8px; }
+    </style>
+</head>
+<body>
+
+    <h1>♻️ Waste Classifier</h1>
+    <button onclick="init()">Start Camera</button>
+    <div id="webcam-container"></div>
+    <div id="label-container">Ready to Scan</div>
+    <div id="guide">Place an item in front of the camera.</div>
+
+    <!-- DEBUG BOX: shows raw class names + confidence from your model -->
+    <div id="debug-box">
+        <h3>🔍 Debug — Raw Model Output</h3>
+        <div id="debug-predictions">Loading model...</div>
+    </div>
+
+    <script type="text/javascript">
+        const URL = "https://teachablemachine.withgoogle.com/models/FlDlxnW7L/";
+        let model, webcam, labelContainer, guideContainer, maxPredictions;
+
+        async function init() {
+            const modelURL = URL + "model.json";
+            const metadataURL = URL + "metadata.json";
+            model = await tmImage.load(modelURL, metadataURL);
+            maxPredictions = model.getTotalClasses();
+
+            const classLabels = model.getClassLabels();
+            console.log("Model Loaded. Classes found:", classLabels);
+            document.getElementById("debug-predictions").innerHTML =
+                "<b>Classes in model:</b> " + classLabels.map(c => `"${c}"`).join(", ");
+
+            const flip = true;
+            webcam = new tmImage.Webcam(320, 320, flip);
+            await webcam.setup({ facingMode: "environment" });
+            await webcam.play();
+            window.requestAnimationFrame(loop);
+
+            document.getElementById("webcam-container").appendChild(webcam.canvas);
+            labelContainer = document.getElementById("label-container");
+            guideContainer = document.getElementById("guide");
+        }
+
+        async function loop() {
+            webcam.update();
+            await predict();
+            window.requestAnimationFrame(loop);
+        }
+
+        async function predict() {
+            const prediction = await model.predict(webcam.canvas);
+            let topProb = 0;
+            let bestMatch = "";
+
+            // Build debug output showing ALL classes + live confidence
+            let debugHTML = "<b>Live confidence (threshold: 85%):</b><br>";
+            for (let i = 0; i < maxPredictions; i++) {
+                const pct = (prediction[i].probability * 100).toFixed(1);
+                const barWidth = Math.round(prediction[i].probability * 100);
+                debugHTML += `
+                    <div class="prob-row">
+                        <span>"${prediction[i].className}"</span>
+                        <span>${pct}%</span>
+                    </div>
+                    <div class="prob-bar-bg">
+                        <div class="prob-bar" style="width:${barWidth}%"></div>
+                    </div>`;
+
+                if (prediction[i].probability > topProb) {
+                    topProb = prediction[i].probability;
+                    bestMatch = prediction[i].className;
+                }
+            }
+            document.getElementById("debug-predictions").innerHTML = debugHTML;
+
+            // Lower threshold temporarily to 50% so you can see if it's detecting at all
+            if (topProb > 0.50) {
+                updateDisplay(bestMatch);
+            } else {
+                labelContainer.innerText = "Ready to Scan";
+                guideContainer.innerText = `Best guess: "${bestMatch}" at ${(topProb*100).toFixed(1)}% — hold item closer`;
+            }
+        }
+
+        function updateDisplay(item) {
+            const classMap = {
+                "Ewaste": {
+                    label: "Ewaste",
+                    color: "#6a1b9a",
+                    bin: "BIN A",
+                    tip: "Do not dispose in regular trash. Use e-waste drop-off."
+                },
+                "Paper": {
+                    label: "Paper",
+                    color: "#1565c0",
+                    bin: "BIN B",
+                    tip: "Flatten cardboard/paper before placing."
+                },
+                "Plastic": {
+                    label: "Plastic",
+                    color: "#f57f17",
+                    bin: "BIN C",
+                    tip: "Rinse containers before recycling."
+                },
+                "Food": {
+                    label: "Food",
+                    color: "#2e7d32",
+                    bin: "BIN D",
+                    tip: "Can be composted. Avoid mixing with other waste."
+                },
+                "Construction": {
+                    label: "Construction",
+                    color: "#6d4c41",
+                    bin: "BIN E",
+                    tip: "Keep separate from regular trash."
+                },
+                "Wood": {
+                    label: "Wood",
+                    color: "#795548",
+                    bin: "BIN F",
+                    tip: "Remove nails/screws before disposal."
+                },
+                "Metal": {
+                    label: "Metal",
+                    color: "#b71c1c",
+                    bin: "BIN G",
+                    tip: "Separate ferrous and non-ferrous metals if possible."
+                },
+                "Rubber": {
+                    label: "Rubber",
+                    color: "#37474f",
+                    bin: "BIN H",
+                    tip: "Do not burn. Bring to a recycling facility."
+                }
+            };
+
+            const key = item.trim();
+
+            if (classMap[key]) {
+                const { label, color, bin, tip } = classMap[key];
+                labelContainer.innerHTML = `Detected: <span style='color:${color}'><b>${label}</b></span>`;
+                guideContainer.innerHTML = `<b>Guide:</b> Place in <b>${bin}</b>. <br><i>${tip}</i>`;
+            } else {
+                labelContainer.innerHTML = `⚠️ Unknown class: "<b>${key}</b>" — check debug box`;
+                guideContainer.innerText = "Class name doesn't match classMap. See debug box.";
+            }
+        }
+    </script>
+
+</body>
+</html>
